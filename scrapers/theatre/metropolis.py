@@ -83,7 +83,9 @@ def scrape() -> list[Event]:
         html = fetch_page_with_reader_fallback(
             EVENTS_URL,
             expected_text="cal-date",
+            needs_js=True,
             timeout=60000,
+            wait_selector=".cal-date",
         )
     except Exception as e:
         print(f"Failed to fetch Metropolis events: {e}")

@@ -9,7 +9,11 @@ from bs4 import BeautifulSoup
 from rapidfuzz import fuzz
 
 from models import Event
-from services.http import fetch_page, fetch_page_with_reader_fallback
+from services.http import (
+    BROWSER_USER_AGENT,
+    fetch_page,
+    fetch_page_with_reader_fallback,
+)
 
 BASE_URL = "https://quantic.pub"
 EVENTS_URL = f"{BASE_URL}/evenimente/"
@@ -247,6 +251,8 @@ def enrich_event_from_ticket(event: Event) -> None:
     detail_html = fetch_page_with_reader_fallback(
         event.url,
         expected_text="tribe-events",
+        needs_js=True,
+        wait_selector="body.tribe-events-page-template",
     )
     ticket_url = find_ticket_url(detail_html)
     if not ticket_url:
@@ -261,6 +267,7 @@ def enrich_event_from_ticket(event: Event) -> None:
     try:
         ticket_html = fetch_page(
             ticket_url,
+            headers={"User-Agent": BROWSER_USER_AGENT},  # AmBilet rejects httpx's UA
             record_failure=not can_use_fallback,
         )
     except Exception:
@@ -414,6 +421,8 @@ def scrape_month(year: int, month: int) -> list[Event]:
         html = fetch_page_with_reader_fallback(
             url,
             expected_text="tribe-events-calendar-month__calendar-event",
+            needs_js=True,
+            wait_selector="body.tribe-events-page-template",
         )
     except Exception as e:
         print(f"Failed to fetch Quantic {year}-{month:02d}: {e}")
@@ -452,7 +461,10 @@ def scrape() -> list[Event]:
                 seen_urls.add(event.url)
                 events.append(event)
 
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     for event in events:
+        if event.date < today:
+            continue  # Past events are dropped downstream; their ticket pages may be gone.
         try:
             enrich_event_from_ticket(event)
         except Exception as e:

@@ -1,161 +1,88 @@
+import json
 import re
+import unicodedata
 from datetime import datetime
-
-from bs4 import BeautifulSoup
+from zoneinfo import ZoneInfo
 
 from models import Event
 from services.http import fetch_page
 
 BASE_URL = "https://www.rezervari.cuibulartistilor.ro"
 EVENTS_URL = BASE_URL + "/program"
+# JSON feed behind the official /program page.
+OCCURRENCES_URL = "https://rezervari.cuibulartistilor.ro/api/events/list/occurences"
+# The feed is the programme itself: an empty list means nothing is scheduled.
+ALLOW_EMPTY_RESULTS = True
+BUCHAREST = ZoneInfo("Europe/Bucharest")
 
-ROMANIAN_MONTHS = {
-    "ianuarie": 1, "februarie": 2, "martie": 3, "aprilie": 4,
-    "mai": 5, "iunie": 6, "iulie": 7, "august": 8,
-    "septembrie": 9, "octombrie": 10, "noiembrie": 11, "decembrie": 12,
-}
+
+def slugify(name: str) -> str:
+    """Build the /spectacol/<slug> path the way the official site does."""
+    ascii_name = unicodedata.normalize("NFD", name.lower())
+    ascii_name = "".join(c for c in ascii_name if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", "-", ascii_name).strip("-")
 
 
-def parse_date(date_text: str) -> datetime | None:
-    """Parse date like 'joi, 29 ianuarie la 21:00'."""
-    match = re.search(
-        r"(\d{1,2})\s+(\w+)\s+la\s+(\d{1,2}):(\d{2})",
-        date_text.lower()
-    )
-    if not match:
-        return None
-    
-    day = int(match.group(1))
-    month_name = match.group(2)
-    hour = int(match.group(3))
-    minute = int(match.group(4))
-    
-    month = ROMANIAN_MONTHS.get(month_name)
-    if not month:
-        return None
-    
-    year = datetime.now().year
+def parse_timestamp(value: object) -> datetime | None:
+    """Parse an API date (epoch milliseconds or ISO string) as Bucharest local time."""
     try:
-        event_date = datetime(year, month, day, hour, minute)
-        if event_date < datetime.now().replace(hour=0, minute=0, second=0, microsecond=0):
-            event_date = datetime(year + 1, month, day, hour, minute)
-        return event_date
-    except ValueError:
+        if isinstance(value, (int, float)):
+            moment = datetime.fromtimestamp(value / 1000, BUCHAREST)
+        else:
+            moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            moment = moment.astimezone(BUCHAREST) if moment.tzinfo else moment
+    except (TypeError, ValueError, OverflowError):
         return None
+    return moment.replace(tzinfo=None)
 
 
-def parse_event(card: BeautifulSoup) -> Event | None:
-    """Parse a single event card."""
-    title_elem = card.select_one("h2.title")
-    if not title_elem:
+def parse_occurrence(item: dict, now: datetime) -> Event | None:
+    """Parse one listed performance from the occurrences feed."""
+    title = (item.get("occurenceName") or item.get("eventName") or "").strip()
+    event_date = parse_timestamp(item.get("occurenceStartDate"))
+    if not title or not event_date:
         return None
-    title = title_elem.get_text(strip=True)
-    
-    date_elem = card.select_one(".calendar span.text-amber")
-    if not date_elem:
-        return None
-    event_date = parse_date(date_elem.get_text(strip=True))
-    if not event_date:
-        return None
-    
-    location_elem = card.select_one(".location span.text")
-    venue = location_elem.get_text(strip=True) if location_elem else "Cuibul Artiștilor"
-    
-    details_link = card.select_one("a[href^='/occurence/']")
-    if details_link:
-        url = BASE_URL + details_link.get("href", "")
-    else:
-        url = EVENTS_URL
-    
+
+    listing_start = parse_timestamp(item.get("occurenceListingStartDateWeb"))
+    if listing_start and listing_start > now:
+        return None  # The site hides occurrences until their listing starts.
+
+    venue = (
+        item.get("locationOccurenceLabel")
+        or item.get("occurenceLocationLabel")
+        or "Cuibul Artiștilor"
+    ).strip()
+
     return Event(
         title=title,
         artist=None,
         venue=venue,
         date=event_date,
-        url=url,
+        url=f"{BASE_URL}/spectacol/{slugify(title)}",
         source="cuibul",
         category="theatre",
         price=None,
     )
 
 
-def parse_program_events(card: BeautifulSoup, date_text: str) -> list[Event]:
-    """Parse every performance from a current date-grouped program card."""
-    title_link = card.select_one("h2 a[href^='/spectacol/']")
-    if not title_link:
-        return []
-
-    title = title_link.get_text(strip=True)
-    href = title_link.get("href", "")
-    url = BASE_URL + href if href.startswith("/") else href
-
-    venue = "Cuibul Artiștilor"
-    for span in card.select("span"):
-        text = span.get_text(" ", strip=True)
-        if text.startswith("Cuibul Artiștilor"):
-            venue = text
-            break
-
-    events: list[Event] = []
-    for time_button in card.select("button[data-testid^='time-slot-']"):
-        time_match = re.search(
-            r"(\d{1,2}:\d{2})",
-            time_button.get_text(" ", strip=True),
-        )
-        if not time_match:
-            continue
-
-        event_date = parse_date(f"{date_text} la {time_match.group(1)}")
-        if not event_date:
-            continue
-
-        events.append(Event(
-            title=title,
-            artist=None,
-            venue=venue,
-            date=event_date,
-            url=url,
-            source="cuibul",
-            category="theatre",
-            price=None,
-        ))
-
-    return events
-
-
 def scrape() -> list[Event]:
     """Fetch upcoming events from Cuibul Artistilor."""
+    payload = json.loads(fetch_page(OCCURRENCES_URL))
+    occurrences = payload.get("result") if isinstance(payload, dict) else None
+    if not isinstance(occurrences, list):
+        raise ValueError("Cuibul Artistilor occurrences feed has no result list")
+
+    now = datetime.now()
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     events: list[Event] = []
     seen: set[tuple[str, str]] = set()
-    
-    try:
-        html = fetch_page(EVENTS_URL, needs_js=True, timeout=60000)
-    except Exception as e:
-        print(f"Failed to fetch Cuibul Artistilor events: {e}")
-        return events
-    
-    soup = BeautifulSoup(html, "html.parser")
-    
-    old_cards = soup.select("div.v-card.occurence")
-    parsed_events = [parse_event(card) for card in old_cards]
-
-    if not old_cards:
-        parsed_events = []
-        for day_section in soup.select("div.mb-8"):
-            date_header = day_section.select_one("div.mx-6")
-            if not date_header:
-                continue
-            date_text = date_header.get_text(" ", strip=True)
-            for card in day_section.select("div.group.relative.z-10.mb-16"):
-                parsed_events.extend(parse_program_events(card, date_text))
-
-    for event in parsed_events:
-        if event:
+    for item in occurrences:
+        event = parse_occurrence(item, now) if isinstance(item, dict) else None
+        if event and event.date >= today:
             key = (event.title, event.date.isoformat())
             if key not in seen:
                 seen.add(key)
                 events.append(event)
-    
+
     events.sort(key=lambda e: e.date)
-    
     return events

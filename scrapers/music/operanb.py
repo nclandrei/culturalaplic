@@ -63,7 +63,9 @@ def scrape_month(month: int, year: int) -> list[Event]:
         html = fetch_page_with_reader_fallback(
             url,
             expected_text="calendar-day",
+            needs_js=True,
             timeout=60000,
+            wait_selector=".calendar-day",
         )
     except Exception as e:
         print(f"Failed to fetch Opera NB calendar {month}/{year}: {e}")

@@ -1,3 +1,5 @@
+import os
+
 import httpx
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
 from tenacity import (
@@ -11,6 +13,16 @@ RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 MAX_RETRIES = 3
 HTML_READER_BASE_URL = "https://r.jina.ai/"
 HTML_READER_HEADERS = {"X-Return-Format": "html"}
+if os.environ.get("JINA_API_KEY"):
+    # Jina may refuse anonymous callers with HTTP 401.
+    HTML_READER_HEADERS["Authorization"] = f"Bearer {os.environ['JINA_API_KEY']}"
+# Bot checks (e.g. SiteGround's "One moment, please...") reject HeadlessChrome
+# user agents and navigator.webdriver, so the browser presents as desktop Chrome.
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+BROWSER_ARGS = ["--disable-blink-features=AutomationControlled"]
 _fetch_failures: list[str] = []
 
 
@@ -98,14 +110,18 @@ def _fetch_js(
         scroll_item_selector: Optional selector to count items for scroll completion
     """
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        browser = p.chromium.launch(args=BROWSER_ARGS)
         page = (
             browser.new_page(
                 extra_http_headers=headers,
                 timezone_id="Europe/Bucharest",
+                user_agent=BROWSER_USER_AGENT,
             )
             if headers
-            else browser.new_page(timezone_id="Europe/Bucharest")
+            else browser.new_page(
+                timezone_id="Europe/Bucharest",
+                user_agent=BROWSER_USER_AGENT,
+            )
         )
         response = page.goto(url, timeout=timeout, wait_until="domcontentloaded")
         status = getattr(response, "status", None)
@@ -234,11 +250,16 @@ def fetch_page_with_reader_fallback(
     expected_text: str,
     needs_js: bool = False,
     timeout: int = 30000,
+    wait_selector: str | None = None,
 ) -> str:
     """Recover blocked or incomplete primary pages, but reject reader challenges."""
     try:
         html = fetch_page(
-            url, needs_js=needs_js, timeout=timeout, record_failure=False,
+            url,
+            needs_js=needs_js,
+            timeout=timeout,
+            wait_selector=wait_selector,
+            record_failure=False,
         )
         if expected_text in html:
             return html

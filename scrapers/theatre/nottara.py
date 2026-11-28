@@ -64,7 +64,9 @@ def scrape() -> list[Event]:
         html = fetch_page_with_reader_fallback(
             EVENTS_URL,
             expected_text="gr-show-item",
+            needs_js=True,
             timeout=60000,
+            wait_selector=".gr-show-item",
         )
     except Exception as e:
         print(f"Failed to fetch Nottara events: {e}")

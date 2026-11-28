@@ -1,69 +1,63 @@
+import json
 from datetime import datetime
 from unittest.mock import patch
+
+import pytest
 
 from scrapers.theatre import cuibul
 
 
-def test_scrape_reads_event_from_current_program_markup():
-    html = """
-    <div class="mb-8">
-      <div>
-        <div class="mx-6 flex items-center gap-3">
-          <span>Marti</span><span>14 Iulie</span>
-        </div>
-      </div>
-      <div>
-        <div class="group relative z-10 mb-16">
-          <h2><a href="/spectacol/ataraxia">ATARAXIA</a></h2>
-          <span>Cuibul Artiștilor - Facultatea de Inginerie a Instalațiilor, București</span>
-          <button data-testid="time-slot-3214">
-            <span>schedule</span><span>19:30</span>
-          </button>
-        </div>
-      </div>
-    </div>
-    """
+def _occurrence(occurrence_id: int, name: str, start_ms: int, listing: str) -> dict:
+    # Shape from the official feed (archived 2026-05-21).
+    return {
+        "occurenceID": occurrence_id,
+        "occurenceName": name,
+        "occurenceStartDate": start_ms,
+        "occurenceListingStartDateWeb": listing,
+        "locationOccurenceLabel": (
+            "Cuibul Artiștilor - Facultatea de Inginerie a Instalațiilor, București"
+        ),
+    }
 
-    with patch("scrapers.theatre.cuibul.fetch_page", return_value=html) as fetch:
+
+class FixedDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 5, 20, 12, 0)
+
+
+def test_scrape_reads_listed_occurrences_in_bucharest_time():
+    feed = {"result": [
+        # 2026-05-21T16:00Z is 19:00 in Bucharest (EEST).
+        _occurrence(3116, "ATARAXIA", 1779379200000, "2026-05-16T23:07:02.000Z"),
+        _occurrence(3117, "ATARAXIA", 1779386400000, "2026-05-16T23:07:02.000Z"),
+        _occurrence(3200, "Încă nelistat", 1779386400000, "2026-05-25T00:00:00.000Z"),
+    ]}
+
+    with patch.object(cuibul, "fetch_page", return_value=json.dumps(feed)) as fetch, \
+         patch.object(cuibul, "datetime", FixedDatetime):
         events = cuibul.scrape()
 
-    fetch.assert_called_once_with(
-        cuibul.EVENTS_URL,
-        needs_js=True,
-        timeout=60000,
-    )
-    assert len(events) == 1
-    assert events[0].title == "ATARAXIA"
-    assert events[0].date.month == 7
-    assert events[0].date.day == 14
-    assert events[0].date.hour == 19
-    assert events[0].date.minute == 30
-    assert events[0].url == f"{cuibul.BASE_URL}/spectacol/ataraxia"
-
-
-def test_scrape_keeps_every_performance_time_in_a_program_card():
-    html = """
-    <div class="mb-8">
-      <div class="mx-6"><span>Duminica</span><span>16 August</span></div>
-      <div class="group relative z-10 mb-16">
-        <h2><a href="/spectacol/em">-EM</a></h2>
-        <span>Cuibul Artiștilor - București</span>
-        <button data-testid="time-slot-3233"><span>schedule</span><span>19:00</span></button>
-        <button data-testid="time-slot-3234"><span>schedule</span><span>21:00</span></button>
-      </div>
-    </div>
-    """
-
-    class FixedDatetime(datetime):
-        @classmethod
-        def now(cls):
-            return cls(2026, 8, 15)
-
-    with patch("scrapers.theatre.cuibul.fetch_page", return_value=html), \
-         patch("scrapers.theatre.cuibul.datetime", FixedDatetime):
-        events = cuibul.scrape()
-
-    assert [event.date.strftime("%Y-%m-%d %H:%M") for event in events] == [
-        "2026-08-16 19:00",
-        "2026-08-16 21:00",
+    fetch.assert_called_once_with(cuibul.OCCURRENCES_URL)
+    assert [(e.title, e.date) for e in events] == [
+        ("ATARAXIA", datetime(2026, 5, 21, 19, 0)),
+        ("ATARAXIA", datetime(2026, 5, 21, 21, 0)),
     ]
+    assert events[0].url == f"{cuibul.BASE_URL}/spectacol/ataraxia"
+    assert events[0].venue.startswith("Cuibul Artiștilor - Facultatea")
+
+
+def test_slug_matches_official_routes():
+    assert cuibul.slugify("Încă o Dată, -EM!") == "inca-o-data-em"
+
+
+def test_empty_feed_is_an_accepted_empty_programme():
+    with patch.object(cuibul, "fetch_page", return_value='{"result":[]}'):
+        assert cuibul.scrape() == []
+    assert cuibul.ALLOW_EMPTY_RESULTS is True
+
+
+def test_unexpected_feed_shape_fails_loudly():
+    with patch.object(cuibul, "fetch_page", return_value='{"error":"Not Found"}'):
+        with pytest.raises(ValueError):
+            cuibul.scrape()
