@@ -222,4 +222,56 @@ def test_verified_ambilet_block_uses_exact_source_checked_datetime(monkeypatch):
     enrich_event_from_ticket(event)
 
     assert event.date == datetime(2026, 9, 26, 20, 0)
-    assert calls == [(ticket_url, {"record_failure": False})]
+    assert calls == [
+        (ticket_url, {"record_failure": False}),
+        (
+            f"https://r.jina.ai/{ticket_url}",
+            {"headers": {"X-Return-Format": "html"}, "record_failure": False},
+        ),
+    ]
+
+
+def test_blocked_ticket_page_is_read_through_reader_and_dead_link_is_ignored(monkeypatch):
+    def make_event() -> Event:
+        return Event(
+            title="Aephanemer @Quantic",
+            artist="Aephanemer",
+            venue="Quantic",
+            date=datetime(2026, 11, 18, 19, 0),
+            url="https://quantic.pub/eveniment/aephanemer/",
+            source="quantic",
+            category="music",
+        )
+
+    ticket_url = "https://www.ambilet.ro/bilete/concert-aephanemer-quantic"
+    monkeypatch.setattr(
+        quantic,
+        "fetch_page_with_reader_fallback",
+        lambda *args, **kwargs: f'<a href="{ticket_url}">Bilete</a>',
+    )
+    reader_html = """
+    <script type="application/ld+json">
+      {"@type":"Event", "name":"Aephanemer @Quantic",
+       "startDate":"2026-11-18T18:00:00+00:00"}
+    </script>
+    """
+
+    def blocked_then_reader(url: str, **kwargs):
+        if url == ticket_url:
+            raise HttpError("HTTP 403", status_code=403)
+        assert url == f"https://r.jina.ai/{ticket_url}"
+        return reader_html
+
+    monkeypatch.setattr(quantic, "fetch_page", blocked_then_reader)
+    event = make_event()
+    enrich_event_from_ticket(event)
+    assert event.date == datetime(2026, 11, 18, 20, 0)
+
+    def dead_link(url: str, **kwargs):
+        assert url == ticket_url and kwargs == {"record_failure": False}
+        raise HttpError("HTTP 404", status_code=404)
+
+    monkeypatch.setattr(quantic, "fetch_page", dead_link)
+    event = make_event()
+    enrich_event_from_ticket(event)
+    assert event.date == datetime(2026, 11, 18, 19, 0)

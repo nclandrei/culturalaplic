@@ -1,4 +1,3 @@
-import json
 import re
 from datetime import datetime
 from urllib.parse import urljoin, urlparse
@@ -24,76 +23,50 @@ def extract_artist_from_title(title: str) -> str | None:
     return title
 
 
-def normalize_url_path(url: str) -> str:
-    """Return a stable path for matching cards to their JSON-LD event."""
-    return urlparse(urljoin(BASE_URL, url)).path.rstrip("/")
+ROMANIAN_MONTHS = {
+    "ianuarie": 1, "februarie": 2, "martie": 3, "aprilie": 4,
+    "mai": 5, "iunie": 6, "iulie": 7, "august": 8,
+    "septembrie": 9, "octombrie": 10, "noiembrie": 11, "decembrie": 12,
+}
 
 
-def extract_card_times(soup: BeautifulSoup) -> dict[str, tuple[int, int]]:
-    """Extract advertised start times from iaBilet event cards."""
-    times: dict[str, tuple[int, int]] = {}
-    for card in soup.select('[data-event-list="item"]'):
-        link = card.select_one("a[href]")
-        if not link:
-            continue
-        match = re.search(
-            r"\bora\s+(\d{1,2}):(\d{2})",
-            card.get_text(" ", strip=True),
-            re.IGNORECASE,
-        )
-        if match:
-            times[normalize_url_path(link.get("href", ""))] = (
-                int(match.group(1)),
-                int(match.group(2)),
-            )
-    return times
-
-
-def extract_json_ld_events(soup: BeautifulSoup) -> list[dict]:
-    """Extract event records embedded by iaBilet."""
-    records: list[dict] = []
-    for script in soup.select('script[type="application/ld+json"]'):
-        text = script.string
-        if not text:
-            continue
-        text = text.replace("/*<![CDATA[*/", "").replace("/*]]>*/", "").strip()
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(data, dict) and data.get("@type") == "Event":
-            records.append(data)
-    return records
-
-
-def parse_json_ld_event(
-    data: dict,
-    start_time: tuple[int, int] | None = None,
-) -> Event | None:
-    """Convert an iaBilet JSON-LD record into an Expirat event."""
-    title = data.get("name", "").strip()
-    url = data.get("url", "")
-    start_date = data.get("startDate", "")
-    if not title or not url or not start_date:
+def parse_card_date(text: str, now: datetime | None = None) -> datetime | None:
+    """Parse iaBilet card dates like "marți, 1 decembrie, ora 20:45" or "3 februarie '27"."""
+    match = re.search(
+        r"(\d{1,2})\s+([a-zăâîșț]+)(?:\s+'(\d{2}))?(?:,\s*ora\s+(\d{1,2}):(\d{2}))?",
+        text.casefold(),
+    )
+    if not match or match.group(2) not in ROMANIAN_MONTHS:
         return None
-
+    day, month = int(match.group(1)), ROMANIAN_MONTHS[match.group(2)]
+    hour, minute = int(match.group(4) or 0), int(match.group(5) or 0)
+    today = (now or datetime.now()).replace(hour=0, minute=0, second=0, microsecond=0)
     try:
-        event_date = datetime.fromisoformat(start_date.replace("Z", "+00:00"))
+        if match.group(3):
+            return datetime(2000 + int(match.group(3)), month, day, hour, minute)
+        event_date = datetime(today.year, month, day, hour, minute)
+        if event_date < today:
+            event_date = event_date.replace(year=today.year + 1)
+        return event_date
     except ValueError:
         return None
-    event_date = event_date.replace(tzinfo=None)
-    if start_time:
-        event_date = event_date.replace(hour=start_time[0], minute=start_time[1])
 
-    location = data.get("location", {})
-    venue = location.get("name", "Expirat") if isinstance(location, dict) else "Expirat"
 
-    offers = data.get("offers", {})
-    if isinstance(offers, list):
-        offers = next((offer for offer in offers if isinstance(offer, dict)), {})
-    price = None
-    if isinstance(offers, dict) and offers.get("price") not in (None, ""):
-        price = f"{offers['price']} {offers.get('priceCurrency', 'RON')}"
+def parse_card(card: BeautifulSoup, now: datetime | None = None) -> Event | None:
+    """Convert an iaBilet event card into an Expirat event."""
+    link = card.select_one(".desc a[href]") or card.select_one("a[href]")
+    title_elem = card.select_one("h1")
+    lines = [p.get_text(" ", strip=True) for p in card.select(".date-location p")]
+    if not link or not title_elem or len(lines) < 2:
+        return None
+
+    title = title_elem.get_text(" ", strip=True)
+    event_date = parse_card_date(lines[1], now)
+    if not title or not event_date:
+        return None
+
+    url = urljoin(BASE_URL, urlparse(link.get("href", "")).path)
+    venue = lines[0].split(",", 1)[0].strip() or "Expirat"
 
     return Event(
         title=title,
@@ -103,7 +76,7 @@ def parse_json_ld_event(
         url=url,
         source="expirat",
         category="music",
-        price=price,
+        price=None,
     )
 
 
@@ -120,13 +93,8 @@ def scrape() -> list[Event]:
     
     soup = BeautifulSoup(html, "html.parser")
     
-    card_times = extract_card_times(soup)
-    for data in extract_json_ld_events(soup):
-        event_url = data.get("url", "")
-        event = parse_json_ld_event(
-            data,
-            card_times.get(normalize_url_path(event_url)),
-        )
+    for card in soup.select('[data-event-list="item"]'):
+        event = parse_card(card)
         if event and event.url not in seen_urls:
             seen_urls.add(event.url)
             events.append(event)

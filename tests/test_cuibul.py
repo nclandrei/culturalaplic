@@ -1,6 +1,8 @@
 from datetime import datetime
 from unittest.mock import patch
 
+import pytest
+
 from scrapers.theatre import cuibul
 
 
@@ -31,6 +33,7 @@ def test_scrape_reads_event_from_current_program_markup():
         cuibul.EVENTS_URL,
         needs_js=True,
         timeout=60000,
+        wait_selector=cuibul.PROGRAM_READY_SELECTOR,
     )
     assert len(events) == 1
     assert events[0].title == "ATARAXIA"
@@ -67,3 +70,14 @@ def test_scrape_keeps_every_performance_time_in_a_program_card():
         "2026-08-16 19:00",
         "2026-08-16 21:00",
     ]
+
+
+def test_empty_program_is_accepted_only_when_the_site_says_so():
+    empty_state = '<p class="mt-16">Niciun spectacol programat.</p>'
+    with patch("scrapers.theatre.cuibul.fetch_page", return_value=empty_state):
+        assert cuibul.scrape() == []
+    assert cuibul.ALLOW_EMPTY_RESULTS is True
+
+    with patch("scrapers.theatre.cuibul.fetch_page", return_value="<div>Calendar</div>"):
+        with pytest.raises(ValueError, match="empty-state"):
+            cuibul.scrape()

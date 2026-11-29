@@ -9,7 +9,13 @@ from bs4 import BeautifulSoup
 from rapidfuzz import fuzz
 
 from models import Event
-from services.http import fetch_page, fetch_page_with_reader_fallback
+from services.http import (
+    HTML_READER_BASE_URL,
+    HTML_READER_HEADERS,
+    HttpError,
+    fetch_page,
+    fetch_page_with_reader_fallback,
+)
 
 BASE_URL = "https://quantic.pub"
 EVENTS_URL = f"{BASE_URL}/evenimente/"
@@ -242,6 +248,23 @@ def parse_ticket_datetime(html: str, ticket_url: str) -> datetime | None:
     return None
 
 
+def fetch_ticket_page(url: str, record_failure: bool = True) -> str | None:
+    """Fetch a ticket page, reading blocked pages through the HTML reader.
+
+    Returns None when the linked ticket page no longer exists.
+    """
+    try:
+        return fetch_page(url, record_failure=False)
+    except HttpError as e:
+        if e.status_code in (404, 410):
+            return None
+    return fetch_page(
+        f"{HTML_READER_BASE_URL}{url}",
+        headers=HTML_READER_HEADERS,
+        record_failure=record_failure,
+    )
+
+
 def enrich_event_from_ticket(event: Event) -> None:
     """Override a calendar access time when its ticket page states a show time."""
     detail_html = fetch_page_with_reader_fallback(
@@ -259,7 +282,7 @@ def enrich_event_from_ticket(event: Event) -> None:
         and ticket_title_matches(event.title, verified_fallback[0])
     )
     try:
-        ticket_html = fetch_page(
+        ticket_html = fetch_ticket_page(
             ticket_url,
             record_failure=not can_use_fallback,
         )
@@ -271,6 +294,8 @@ def enrich_event_from_ticket(event: Event) -> None:
             f"{ticket_url}"
         )
         event.date = verified_fallback[1]
+        return
+    if ticket_html is None:
         return
     ticket_title = extract_ticket_title(ticket_html)
     if not ticket_title or not ticket_title_matches(event.title, ticket_title):

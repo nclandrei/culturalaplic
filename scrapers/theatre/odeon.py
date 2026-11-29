@@ -1,79 +1,60 @@
+import json
 import re
 from datetime import datetime
-from urllib.parse import urljoin
-
-from bs4 import BeautifulSoup, Tag
+from html import unescape
 
 from models import Event
 from services.http import fetch_page
 
 BASE_URL = "https://teatrul-odeon.ro"
 EVENTS_URL = f"{BASE_URL}/programul-teatrului-odeon-pe-zile/"
+WIDGET_HEADERS = {"Referer": EVENTS_URL}
 
 
-def _clean_title(value: str) -> str:
-    """Remove the age recommendation appended to EventON titles."""
-    return re.sub(r"\s*\|\s*\d+\s*\+?\s*$", "", value).strip()
+def _hall(performance: dict) -> str | None:
+    """Return the hall shown on the program card (category first, as the widget does)."""
+    for key in ("category", "venue"):
+        value = str(performance.get(key) or "").strip()
+        if value.lower().startswith("sala "):
+            return value
+    return None
 
 
-def _parse_event(row: Tag, today: datetime) -> Event | None:
-    classes = {str(value).lower() for value in row.get("class", [])}
-    if classes & {"cancelled", "canceled", "postponed"}:
+def _parse_performance(performance: dict, today: datetime) -> Event | None:
+    if performance.get("status") != "active" or performance.get("isListed") is False:
         return None
 
-    status = row.select_one("meta[itemprop='eventStatus']")
-    if status and not str(status.get("content", "")).endswith("EventScheduled"):
-        return None
-
-    start = row.select_one("meta[itemprop='startDate']")
-    title_element = row.select_one(".evcal_event_title")
-    if not start or not title_element:
-        return None
-    date_match = re.match(
-        r"(\d{4})-(\d{1,2})-(\d{1,2})T(\d{1,2}):(\d{2})",
-        str(start.get("content", "")),
-    )
-    if not date_match:
-        return None
+    title = str(performance.get("title") or "").strip()
     try:
-        event_date = datetime(*(int(value) for value in date_match.groups()))
+        event_date = datetime.strptime(
+            f"{performance.get('date')} {performance.get('startTime')}",
+            "%Y-%m-%d %H:%M",
+        )
     except ValueError:
         return None
-    if event_date < today:
+    if not title or event_date < today:
         return None
 
-    title = _clean_title(title_element.get_text(" ", strip=True))
-    if not title:
-        return None
-
-    detail = row.select_one("a.evo_cusmeta_btn[href]")
-    schema_url = row.select_one(".evo_event_schema a[itemprop='url'][href]")
-    link = detail or schema_url
-    url = urljoin(BASE_URL, str(link.get("href"))) if link else EVENTS_URL
-
-    subtitle = row.select_one(".evcal_event_subtitle")
-    artist = subtitle.get_text(" ", strip=True).split("|", 1)[0].strip() if subtitle else None
-
-    location = row.select_one(".event_location_name")
-    location_text = location.get_text(" ", strip=True) if location else ""
-    hall_match = re.search(r"\bSala\s+[^,:]+", location_text, re.IGNORECASE)
-    hall = hall_match.group(0).strip() if hall_match else None
-    venue = f"Teatrul Odeon - {hall}" if hall else "Teatrul Odeon"
-
-    price_match = re.search(r"Preț\s+bilete\s*[:]?\s*(.+)$", location_text, re.IGNORECASE)
-    price = price_match.group(1).strip().rstrip(".") if price_match else None
-
-    return Event(title, artist, venue, event_date, url, "odeon", "theatre", price)
+    hall = _hall(performance)
+    return Event(
+        title=title,
+        artist=str(performance.get("subtitle") or "").strip() or None,
+        venue=f"Teatrul Odeon - {hall}" if hall else "Teatrul Odeon",
+        date=event_date,
+        url=performance.get("detailsUrl") or performance.get("ticketUrl") or EVENTS_URL,
+        source="odeon",
+        category="theatre",
+        price=str(performance.get("ticketPrices") or "").strip() or None,
+    )
 
 
-def parse_events(html: str, now: datetime | None = None) -> list[Event]:
-    """Parse the server-rendered EventON calendar, which contains explicit years."""
+def parse_events(data: dict, now: datetime | None = None) -> list[Event]:
+    """Parse the program widget feed, which carries explicit ISO dates."""
     today = (now or datetime.now()).replace(hour=0, minute=0, second=0, microsecond=0)
-    soup = BeautifulSoup(html, "html.parser")
     events: list[Event] = []
     seen: set[tuple[str, datetime]] = set()
-    for row in soup.select(".eventon_list_event"):
-        event = _parse_event(row, today)
+    for performance in data.get("performances") or []:
+        event = _parse_performance(performance, today)
         if event and (event.title, event.date) not in seen:
             seen.add((event.title, event.date))
             events.append(event)
@@ -81,5 +62,16 @@ def parse_events(html: str, now: datetime | None = None) -> list[Event]:
 
 
 def scrape() -> list[Event]:
-    """Fetch upcoming performances from Teatrul Odeon's official calendar."""
-    return parse_events(fetch_page(EVENTS_URL))
+    """Fetch upcoming performances from Teatrul Odeon's official program widget."""
+    page = fetch_page(EVENTS_URL)
+    script_match = re.search(r'src="([^"]+/hub/api/embed/program\.js\?[^"]+)"', page)
+    if not script_match:
+        raise ValueError("Teatrul Odeon program widget script not found")
+    script = fetch_page(unescape(script_match.group(1)), headers=WIDGET_HEADERS)
+    data_match = re.search(r'DATA_URL\s*=\s*"([^"]+)"', script)
+    if not data_match:
+        raise ValueError("Teatrul Odeon program widget data URL not found")
+    data = json.loads(fetch_page(data_match.group(1), headers=WIDGET_HEADERS))
+    if not data.get("success"):
+        raise ValueError(f"Teatrul Odeon program widget error: {data.get('error')}")
+    return parse_events(data)

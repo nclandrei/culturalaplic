@@ -8,6 +8,9 @@ from services.http import fetch_page
 
 BASE_URL = "https://www.rezervari.cuibulartistilor.ro"
 EVENTS_URL = BASE_URL + "/program"
+ALLOW_EMPTY_RESULTS = True  # Only after the program renders its own empty state.
+EMPTY_PROGRAM_TEXT = "Niciun spectacol programat"
+PROGRAM_READY_SELECTOR = "h2 a[href^='/spectacol/'], div.v-card.occurence, p.mt-16"
 
 ROMANIAN_MONTHS = {
     "ianuarie": 1, "februarie": 2, "martie": 3, "aprilie": 4,
@@ -129,7 +132,12 @@ def scrape() -> list[Event]:
     seen: set[tuple[str, str]] = set()
     
     try:
-        html = fetch_page(EVENTS_URL, needs_js=True, timeout=60000)
+        html = fetch_page(
+            EVENTS_URL,
+            needs_js=True,
+            timeout=60000,
+            wait_selector=PROGRAM_READY_SELECTOR,
+        )
     except Exception as e:
         print(f"Failed to fetch Cuibul Artistilor events: {e}")
         return events
@@ -156,6 +164,9 @@ def scrape() -> list[Event]:
                 seen.add(key)
                 events.append(event)
     
+    if not events and EMPTY_PROGRAM_TEXT not in soup.get_text(" ", strip=True):
+        raise ValueError("Cuibul Artiștilor program has no events and no empty-state message")
+
     events.sort(key=lambda e: e.date)
     
     return events
