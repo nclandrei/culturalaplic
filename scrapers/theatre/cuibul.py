@@ -8,6 +8,8 @@ from services.http import fetch_page
 
 BASE_URL = "https://www.rezervari.cuibulartistilor.ro"
 EVENTS_URL = BASE_URL + "/program"
+ALLOW_EMPTY_RESULTS = True  # Only when the official program explicitly lists no shows.
+EMPTY_PROGRAM_TEXT = "Niciun spectacol programat"
 
 ROMANIAN_MONTHS = {
     "ianuarie": 1, "februarie": 2, "martie": 3, "aprilie": 4,
@@ -156,6 +158,9 @@ def scrape() -> list[Event]:
                 seen.add(key)
                 events.append(event)
     
+    if not events and EMPTY_PROGRAM_TEXT not in soup.get_text(" ", strip=True):
+        raise ValueError("Cuibul Artistilor program has no parseable shows or empty notice")
+
     events.sort(key=lambda e: e.date)
     
     return events

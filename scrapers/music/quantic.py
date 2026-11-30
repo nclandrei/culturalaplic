@@ -9,7 +9,13 @@ from bs4 import BeautifulSoup
 from rapidfuzz import fuzz
 
 from models import Event
-from services.http import fetch_page, fetch_page_with_reader_fallback
+from services.http import (
+    HTML_READER_BASE_URL,
+    HTML_READER_HEADERS,
+    HttpError,
+    fetch_page,
+    fetch_page_with_reader_fallback,
+)
 
 BASE_URL = "https://quantic.pub"
 EVENTS_URL = f"{BASE_URL}/evenimente/"
@@ -259,19 +265,23 @@ def enrich_event_from_ticket(event: Event) -> None:
         and ticket_title_matches(event.title, verified_fallback[0])
     )
     try:
+        ticket_html = fetch_page(ticket_url, record_failure=False)
+    except HttpError as e:
+        if can_use_fallback:
+            print(
+                "Using verified Quantic ticket datetime after blocked ticket page: "
+                f"{ticket_url}"
+            )
+            event.date = verified_fallback[1]
+            return
+        if e.status_code == 404:
+            print(f"Quantic ticket page is gone, keeping calendar time: {ticket_url}")
+            return
+        # Ticket sites such as AmBilet block datacenter IPs; read them via the HTML reader.
         ticket_html = fetch_page(
-            ticket_url,
-            record_failure=not can_use_fallback,
+            f"{HTML_READER_BASE_URL}{ticket_url}",
+            headers=HTML_READER_HEADERS,
         )
-    except Exception:
-        if not can_use_fallback:
-            raise
-        print(
-            "Using verified Quantic ticket datetime after blocked ticket page: "
-            f"{ticket_url}"
-        )
-        event.date = verified_fallback[1]
-        return
     ticket_title = extract_ticket_title(ticket_html)
     if not ticket_title or not ticket_title_matches(event.title, ticket_title):
         return
@@ -445,10 +455,12 @@ def scrape() -> list[Event]:
     current_month = now.replace(day=1)
     next_month = current_month + relativedelta(months=1)
     
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     for date in [current_month, next_month]:
         month_events = scrape_month(date.year, date.month)
         for event in month_events:
-            if event.url not in seen_urls:
+            # Month grids also show the trailing days of the previous month.
+            if event.date >= today and event.url not in seen_urls:
                 seen_urls.add(event.url)
                 events.append(event)
 

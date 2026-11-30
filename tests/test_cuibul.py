@@ -67,3 +67,14 @@ def test_scrape_keeps_every_performance_time_in_a_program_card():
         "2026-08-16 19:00",
         "2026-08-16 21:00",
     ]
+
+
+def test_empty_program_is_accepted_only_with_the_official_notice():
+    import pytest
+
+    empty = "<main>Niciun spectacol programat.</main>"
+    with patch("scrapers.theatre.cuibul.fetch_page", return_value=empty):
+        assert cuibul.scrape() == []
+    with patch("scrapers.theatre.cuibul.fetch_page", return_value="<main>Program</main>"):
+        with pytest.raises(ValueError):
+            cuibul.scrape()

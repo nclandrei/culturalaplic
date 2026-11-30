@@ -51,9 +51,30 @@ def test_scrape_page_uses_the_start_time_embedded_in_the_listing(monkeypatch):
 
     monkeypatch.setattr("scrapers.music.hardrock.fetch_page", fake_fetch)
 
-    events, has_next = scrape_page()
+    events, next_url = scrape_page()
 
-    assert has_next is False
+    assert next_url is None
     assert len(events) == 1
     assert events[0].date == datetime(2026, 8, 19, 21, 0)
     assert len(calls) == 1
+
+
+def test_parse_event_keeps_concerts_filed_as_special_events():
+    def card(title: str, category: str) -> str:
+        return f"""
+        <div class="calListDayEvent">
+          <h3 class="calListDay" data-date-year-number="2026"
+              data-date-month-number="12" data-date-day-number="5"></h3>
+          <div class="calListDayEventTitle">{title}</div>
+          <a class="calListDayEventLink" href="?eventid=1"></a>
+          <div class="calListDayEventCategory">{category}</div>
+        </div>"""
+
+    def parse(html: str):
+        return parse_event(BeautifulSoup(html, "html.parser").select_one(".calListDayEvent"))
+
+    concert = parse(card("Irina Rimes Live Concert| Tuborg Christmas Brew Party", "Special Events"))
+    assert concert is not None
+    assert concert.artist == "Irina Rimes"
+    assert parse(card("Kids Corner", "Special Events")) is None
+    assert parse(card("SOLD OUT - MOON BAND Live Concert", "Live Events")).artist == "MOON BAND"

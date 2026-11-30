@@ -40,3 +40,27 @@ def test_skips_past_cancelled_duplicate_and_malformed_entries_without_rollover()
     assert [(event.title, event.date) for event in events] == [
         ("Macbeth", datetime(2026, 10, 3, 19, 0))
     ]
+
+
+def test_ticket_shop_shows_become_events_per_hall_and_representation():
+    from scrapers.theatre.odeon import parse_ticket_shows
+
+    shows = [{
+        "name": "Cabaret",
+        "author": " De Joe Masteroff ",
+        "detailsUrl": "https://teatrul-odeon.ro/spectacol/cabaret",
+        "rooms": [{
+            "name": "Sala Majestic",
+            "representations": [
+                {"date": "2026-11-29T19:00:00"},
+                {"date": "2026-12-09T19:00:00"},
+                {"date": "2026-12-10T19:30:00"},
+            ],
+        }],
+    }]
+    events = parse_ticket_shows(shows, datetime(2026, 11, 30))
+    assert [(e.title, e.date, e.venue, e.artist) for e in events] == [
+        ("Cabaret", datetime(2026, 12, 9, 19, 0), "Teatrul Odeon - Sala Majestic", "Joe Masteroff"),
+        ("Cabaret", datetime(2026, 12, 10, 19, 30), "Teatrul Odeon - Sala Majestic", "Joe Masteroff"),
+    ]
+    assert events[0].url == "https://teatrul-odeon.ro/spectacol/cabaret"

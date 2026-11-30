@@ -223,3 +223,64 @@ def test_verified_ambilet_block_uses_exact_source_checked_datetime(monkeypatch):
 
     assert event.date == datetime(2026, 9, 26, 20, 0)
     assert calls == [(ticket_url, {"record_failure": False})]
+
+
+def test_blocked_ticket_page_is_read_through_html_reader(monkeypatch):
+    event = Event(
+        title="Aephanemer",
+        artist="Aephanemer",
+        venue="Quantic",
+        date=datetime(2026, 12, 18, 19, 0),
+        url="https://quantic.pub/eveniment/aephanemer/",
+        source="quantic",
+        category="music",
+    )
+    ticket_url = "https://www.ambilet.ro/bilete/concert-aephanemer-quantic"
+    monkeypatch.setattr(
+        quantic,
+        "fetch_page_with_reader_fallback",
+        lambda *args, **kwargs: f'<a href="{ticket_url}">Bilete</a>',
+    )
+    calls = []
+
+    def fetch(url: str, **kwargs):
+        calls.append(url)
+        if url == ticket_url:
+            raise HttpError("HTTP 403", status_code=403)
+        return """<script type="application/ld+json">
+          {"@type":"Event","name":"Aephanemer @Quantic","startDate":"2026-12-18T20:00:00"}
+        </script>"""
+
+    monkeypatch.setattr(quantic, "fetch_page", fetch)
+
+    enrich_event_from_ticket(event)
+
+    assert calls == [ticket_url, f"https://r.jina.ai/{ticket_url}"]
+    assert event.date == datetime(2026, 12, 18, 20, 0)
+
+
+def test_removed_ticket_page_keeps_the_calendar_time(monkeypatch):
+    event = Event(
+        title="Conway the Machine",
+        artist="Conway the Machine",
+        venue="Quantic",
+        date=datetime(2026, 12, 20, 19, 0),
+        url="https://quantic.pub/eveniment/conway/",
+        source="quantic",
+        category="music",
+    )
+    monkeypatch.setattr(
+        quantic,
+        "fetch_page_with_reader_fallback",
+        lambda *args, **kwargs: '<a href="https://bilete.quantic.pub/gone/">Bilete</a>',
+    )
+
+    def gone(url: str, **kwargs):
+        assert kwargs == {"record_failure": False}
+        raise HttpError("HTTP 404", status_code=404)
+
+    monkeypatch.setattr(quantic, "fetch_page", gone)
+
+    enrich_event_from_ticket(event)
+
+    assert event.date == datetime(2026, 12, 20, 19, 0)

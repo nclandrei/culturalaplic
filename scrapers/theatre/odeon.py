@@ -1,3 +1,4 @@
+import json
 import re
 from datetime import datetime
 from urllib.parse import urljoin
@@ -9,6 +10,10 @@ from services.http import fetch_page
 
 BASE_URL = "https://teatrul-odeon.ro"
 EVENTS_URL = f"{BASE_URL}/programul-teatrului-odeon-pe-zile/"
+TICKETS_URL = "https://bilete.teatrul-odeon.ro/"
+SHOWS_API_URL = f"{TICKETS_URL}api/shop/shows"
+# Public theatre token sent by the official ticket shop's frontend on every API call.
+SHOWS_API_HEADERS = {"T": "73b5407e-d8ef-4c3a-9a59-f15430386000"}
 
 
 def _clean_title(value: str) -> str:
@@ -80,6 +85,39 @@ def parse_events(html: str, now: datetime | None = None) -> list[Event]:
     return sorted(events, key=lambda event: event.date)
 
 
+def parse_ticket_shows(shows: list[dict], now: datetime | None = None) -> list[Event]:
+    """Parse the official ticket shop, which lists dates before the website calendar."""
+    today = (now or datetime.now()).replace(hour=0, minute=0, second=0, microsecond=0)
+    events: list[Event] = []
+    for show in shows:
+        title = _clean_title(str(show.get("name") or ""))
+        if not title:
+            continue
+        url = show.get("detailsUrl") or TICKETS_URL
+        artist = re.sub(r"^(?:de|după)\s+", "", str(show.get("author") or "").strip(), flags=re.I)
+        for room in show.get("rooms") or []:
+            hall = str(room.get("name") or "").strip()
+            venue = f"Teatrul Odeon - {hall}" if hall else "Teatrul Odeon"
+            for representation in room.get("representations") or []:
+                try:
+                    event_date = datetime.fromisoformat(str(representation.get("date")))
+                except ValueError:
+                    continue
+                if event_date >= today:
+                    events.append(Event(
+                        title, artist or None, venue, event_date.replace(tzinfo=None),
+                        url, "odeon", "theatre", None,
+                    ))
+    return events
+
+
 def scrape() -> list[Event]:
-    """Fetch upcoming performances from Teatrul Odeon's official calendar."""
-    return parse_events(fetch_page(EVENTS_URL))
+    """Fetch upcoming performances from Teatrul Odeon's calendar and ticket shop."""
+    events = parse_events(fetch_page(EVENTS_URL))
+    shows = json.loads(fetch_page(SHOWS_API_URL, headers=SHOWS_API_HEADERS))
+    seen = {(event.title.casefold(), event.date) for event in events}
+    for event in parse_ticket_shows(shows):
+        if (event.title.casefold(), event.date) not in seen:
+            seen.add((event.title.casefold(), event.date))
+            events.append(event)
+    return sorted(events, key=lambda event: event.date)
