@@ -3,7 +3,7 @@ from datetime import datetime
 from scrapers.music import expirat
 
 
-EXPIRAT_HTML = """
+LISTING_HTML = """
 <div data-event-list="item">
   <a href="/bilete-byron-o-triptic-electric-acustic-improv-128427/?tracking=1">
     <h1>byron • Triptic: Electric / Acustic / Improv</h1>
@@ -13,6 +13,9 @@ EXPIRAT_HTML = """
     miercuri, 19 august, ora 21:30 acces de la 20:00
   </div>
 </div>
+"""
+
+DETAIL_HTML = """
 <script type="application/ld+json">
 /*<![CDATA[*/
 {
@@ -33,7 +36,7 @@ def test_scrape_uses_official_iabilet_feed(monkeypatch):
 
     def fake_fetch_page(url, **kwargs):
         requests.append((url, kwargs))
-        return EXPIRAT_HTML
+        return LISTING_HTML if url == "https://expirat.iabilet.ro/" else DETAIL_HTML
 
     monkeypatch.setattr(expirat, "fetch_page", fake_fetch_page)
 
@@ -41,6 +44,10 @@ def test_scrape_uses_official_iabilet_feed(monkeypatch):
 
     assert requests == [
         ("https://expirat.iabilet.ro/", {"needs_js": False}),
+        (
+            "https://expirat.iabilet.ro/bilete-byron-o-triptic-electric-acustic-improv-128427/",
+            {"needs_js": False},
+        ),
     ]
     assert len(events) == 1
     assert events[0].title == "byron • Triptic: Electric / Acustic / Improv"

@@ -29,9 +29,9 @@ def normalize_url_path(url: str) -> str:
     return urlparse(urljoin(BASE_URL, url)).path.rstrip("/")
 
 
-def extract_card_times(soup: BeautifulSoup) -> dict[str, tuple[int, int]]:
-    """Extract advertised start times from iaBilet event cards."""
-    times: dict[str, tuple[int, int]] = {}
+def extract_card_times(soup: BeautifulSoup) -> dict[str, tuple[int, int] | None]:
+    """Map each iaBilet event card's path to its advertised start time, if any."""
+    times: dict[str, tuple[int, int] | None] = {}
     for card in soup.select('[data-event-list="item"]'):
         link = card.select_one("a[href]")
         if not link:
@@ -41,11 +41,9 @@ def extract_card_times(soup: BeautifulSoup) -> dict[str, tuple[int, int]]:
             card.get_text(" ", strip=True),
             re.IGNORECASE,
         )
-        if match:
-            times[normalize_url_path(link.get("href", ""))] = (
-                int(match.group(1)),
-                int(match.group(2)),
-            )
+        times[normalize_url_path(link.get("href", ""))] = (
+            (int(match.group(1)), int(match.group(2))) if match else None
+        )
     return times
 
 
@@ -121,7 +119,14 @@ def scrape() -> list[Event]:
     soup = BeautifulSoup(html, "html.parser")
     
     card_times = extract_card_times(soup)
-    for data in extract_json_ld_events(soup):
+    records: list[dict] = []
+    for path in card_times:
+        # The listing has no JSON-LD; each event page embeds its dated record.
+        detail_html = fetch_page(urljoin(BASE_URL, f"{path}/"), needs_js=False)
+        records.extend(
+            extract_json_ld_events(BeautifulSoup(detail_html, "html.parser"))
+        )
+    for data in records:
         event_url = data.get("url", "")
         event = parse_json_ld_event(
             data,

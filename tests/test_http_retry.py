@@ -71,6 +71,22 @@ class TestHttpRetry:
         assert respx.calls.call_count == 2
 
     @respx.mock
+    def test_reader_401_and_422_are_retried_but_not_for_origin_sites(self):
+        reader = respx.get("https://r.jina.ai/https://example.com/events")
+        reader.side_effect = [
+            httpx.Response(401, text="Throttled"),
+            httpx.Response(422, text="Upstream failed"),
+            httpx.Response(200, text="Reader HTML"),
+        ]
+        origin = respx.get("https://example.com/private").respond(401)
+
+        assert fetch_page("https://r.jina.ai/https://example.com/events") == "Reader HTML"
+        with pytest.raises(HttpError):
+            fetch_page("https://example.com/private")
+        assert reader.call_count == 3
+        assert origin.call_count == 1
+
+    @respx.mock
     def test_no_retry_on_404(self):
         """Should not retry on 404 Not Found."""
         respx.get("https://example.com").respond(404, text="Not found")

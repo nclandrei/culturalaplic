@@ -11,6 +11,9 @@ RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 MAX_RETRIES = 3
 HTML_READER_BASE_URL = "https://r.jina.ai/"
 HTML_READER_HEADERS = {"X-Return-Format": "html"}
+# The anonymous reader intermittently answers 401 (throttled) or 422 (upstream
+# page load failed) for URLs it serves fine moments later.
+READER_RETRYABLE_STATUS_CODES = {401, 422}
 _fetch_failures: list[str] = []
 
 
@@ -39,7 +42,11 @@ class HttpError(Exception):
 def _is_retryable_httpx(e: BaseException) -> bool:
     """Check if httpx exception is retryable."""
     if isinstance(e, httpx.HTTPStatusError):
-        return e.response.status_code in RETRYABLE_STATUS_CODES
+        status = e.response.status_code
+        return status in RETRYABLE_STATUS_CODES or (
+            status in READER_RETRYABLE_STATUS_CODES
+            and str(e.request.url).startswith(HTML_READER_BASE_URL)
+        )
     if isinstance(e, (httpx.ConnectError, httpx.ReadTimeout, httpx.ConnectTimeout)):
         return True
     return False
