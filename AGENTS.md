@@ -1,5 +1,9 @@
 # AGENTS.md
 
+## Git Workflow
+- We do trunk-based development: always commit and merge straight to `main`.
+- Never open pull requests or create feature branches, and don't ask about PRs.
+
 ## Commands
 - **Run**: `python3 main.py`
 - **Run scraper group**: `python3 main.py --group 1` (or `--group 2`)
