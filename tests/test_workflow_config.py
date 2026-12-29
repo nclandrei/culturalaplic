@@ -56,7 +56,7 @@ def test_auto_fix_workflow_handles_every_reported_scraper():
 
     assert "['errors'][0]" not in workflow
     assert "Fix every scraper listed below" in workflow
-    assert 'git add scrapers/ services/enrichment.py' in workflow
+    assert 'paths=(scrapers/ services/enrichment.py' in workflow
 
 
 def test_auto_fix_workflow_uses_the_current_amp_cli():
@@ -68,11 +68,13 @@ def test_auto_fix_workflow_uses_the_current_amp_cli():
     assert "--dangerously-allow-all" not in workflow
 
 
-def test_auto_fix_workflow_can_push_and_open_pull_request():
+def test_auto_fix_workflow_returns_a_patch_without_repository_writes():
     workflow = (ROOT / ".github/workflows/fix-scrapers.yml").read_text()
 
-    assert "permissions:\n  contents: write\n  pull-requests: write" in workflow
-    assert '--label "auto-fix"' not in workflow  # Repository has no such label.
+    assert "contents: read" in workflow and "actions: read" in workflow
+    assert ": write" not in workflow
+    assert "git push" not in workflow and "gh pr create" not in workflow
+    assert "actions/upload-artifact@v4" in workflow and "scraper-fix.patch" in workflow
 
 
 def test_auto_fix_workflow_detects_amp_errors_with_zero_exit_status():
